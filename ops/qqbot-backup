@@ -1,0 +1,212 @@
+#!/bin/bash
+# QQ-DSH-bot 每日备份 —— 备份全部不可再生状态、配置、人格、表情、补丁与运维脚本
+#
+# 手动跑：qqbot-backup
+# 干跑：  qqbot-backup --dry-run
+# 看日志：tail -20 /var/log/qq-dsh-bot-backup.log
+# 恢复：  tar xzf /var/backups/qq-dsh-bot/qqbot-<时间>.tar.gz -C /
+#
+# 故意不备：napcat/qq（QQ 客户端缓存）、node_modules、harness/storages、venv
+
+set -uo pipefail
+
+load_env_file() {
+  local file="$1" line key val
+  [[ -f "$file" && -r "$file" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*# || "$line" =~ ^[[:space:]]*$ ]] && continue
+    [[ "$line" == *=* ]] || continue
+    key="${line%%=*}"
+    val="${line#*=}"
+    key="${key#"${key%%[![:space:]]*}"}"
+    key="${key#export }"
+    key="${key#"${key%%[![:space:]]*}"}"
+    key="${key%"${key##*[![:space:]]}"}"
+    [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    if [[ ${#val} -ge 2 ]]; then
+      if [[ "${val:0:1}" == '"' && "${val: -1}" == '"' ]] || [[ "${val:0:1}" == "'" && "${val: -1}" == "'" ]]; then
+        val="${val:1:${#val}-2}"
+      fi
+    fi
+    if [[ -z "${!key+x}" ]]; then
+      printf -v "$key" '%s' "$val"
+      export "$key"
+    fi
+  done < "$file"
+}
+
+DRY_RUN=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help)
+      cat <<'EOF'
+Usage: qqbot-backup [--dry-run]
+
+Env vars (process env overrides DSH_ENV_FILE):
+  DSH_ENV_FILE        Env file path (default: /etc/qq-dsh-bot.env)
+  QQBOT_BASE_DIR      Install root (default: /opt/qq-dsh-bot)
+  DSH_HOME            DSH home dir (default: $QQBOT_BASE_DIR/harness)
+  DSH_PROFILE         DSH profile (default: web)
+  DSH_SERVICE_NAME    Systemd service name (default: dsh)
+  QQBOT_BIN_DIR       Installed ops bin dir (default: /usr/local/bin)
+  QQBOT_PATCH_DIR     Installed patches dir (default: /usr/local/lib/qq-dsh-patches)
+  QQBOT_STATE_DIR     Runtime state dir (default: /var/lib/qq-dsh-bot)
+  BACKUP_DEST         Backup archive dir (default: /var/backups/qq-dsh-bot)
+  BACKUP_KEEP         Number of archives to retain (default: 7)
+  BACKUP_LOG          Backup log path (default: /var/log/qq-dsh-bot-backup.log)
+  BACKUP_PREFIX       Archive filename prefix (default: qqbot)
+  BACKUP_MIN_BYTES    Min archive size check in bytes (default: 1024)
+  BACKUP_MIN_ENTRIES  Min tar entries check (default: 3)
+EOF
+      exit 0
+      ;;
+    --dry-run|--dry)
+      DRY_RUN=1
+      shift
+      ;;
+    *)
+      echo "Unknown argument: $1 (try --help)" >&2
+      exit 2
+      ;;
+  esac
+done
+
+ENV_FILE="${DSH_ENV_FILE:-/etc/qq-dsh-bot.env}"
+load_env_file "$ENV_FILE"
+
+BASE_DIR="${QQBOT_BASE_DIR:-/opt/qq-dsh-bot}"
+BASE_DIR="${BASE_DIR%/}"
+DSH_HOME="${DSH_HOME:-$BASE_DIR/harness}"
+DSH_HOME="${DSH_HOME%/}"
+DSH_PROFILE="${DSH_PROFILE:-web}"
+DSH_SERVICE="${DSH_SERVICE_NAME:-dsh}"
+BIN_DIR="${QQBOT_BIN_DIR:-/usr/local/bin}"
+BIN_DIR="${BIN_DIR%/}"
+PATCH_DIR="${QQBOT_PATCH_DIR:-/usr/local/lib/qq-dsh-patches}"
+PATCH_DIR="${PATCH_DIR%/}"
+STATE_DIR="${QQBOT_STATE_DIR:-/var/lib/qq-dsh-bot}"
+STATE_DIR="${STATE_DIR%/}"
+
+DEST="${BACKUP_DEST:-/var/backups/qq-dsh-bot}"
+DEST="${DEST%/}"
+KEEP="${BACKUP_KEEP:-7}"
+LOG="${BACKUP_LOG:-/var/log/qq-dsh-bot-backup.log}"
+PREFIX="${BACKUP_PREFIX:-qqbot}"
+MIN_BYTES="${BACKUP_MIN_BYTES:-1024}"
+MIN_ENTRIES="${BACKUP_MIN_ENTRIES:-3}"
+TS=$(date +%Y%m%d-%H%M%S)
+OUT="$DEST/${PREFIX}-${TS}.tar.gz"
+
+log() {
+  local log_dir
+  log_dir=$(dirname "$LOG")
+  mkdir -p "$log_dir" 2>/dev/null || true
+  printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG"
+}
+
+CANDIDATES=(
+  "$BASE_DIR/workspace"
+  "$BASE_DIR/ops-logs"
+  "$BASE_DIR/napcat/config"
+  "$DSH_HOME/sessions"
+  "$DSH_HOME/profiles/$DSH_PROFILE/cordis.patch.yml"
+  "$DSH_HOME/profiles/$DSH_PROFILE/package.json"
+  "$DSH_HOME/profiles/$DSH_PROFILE/data/dsh-memory/settings.json"
+  "$DSH_HOME/profiles/$DSH_PROFILE/dsh-memory-settings.json"
+  "$DSH_HOME/settings.yaml.imported"
+  "$STATE_DIR"
+  "$ENV_FILE"
+  "/etc/systemd/system/${DSH_SERVICE}.service"
+  "/etc/systemd/system/qqbot-backup.service"
+  "/etc/systemd/system/qqbot-backup.timer"
+  "/etc/systemd/system/qqbot-healthcheck.service"
+  "/etc/systemd/system/qqbot-healthcheck.timer"
+  "/etc/systemd/system/qqbot-heartbeat.service"
+  "/etc/systemd/system/qqbot-heartbeat.timer"
+  "$PATCH_DIR"
+  "$BIN_DIR/dsh-apply-patches"
+  "$BIN_DIR/qqbot-backup"
+  "$BIN_DIR/qqbot-healthcheck"
+  "$BIN_DIR/qqbot-probes.py"
+  "$BIN_DIR/qqbot-stats.py"
+  "$BIN_DIR/qqbot-heartbeat.py"
+  "$BIN_DIR/qqbot-sync-stickers.py"
+  "$BIN_DIR/qqbot-test-vision.py"
+  "$BIN_DIR/qqbot-verify-deployment.sh"
+  "$BIN_DIR/mimo-tts.py"
+)
+
+if [[ -n "${MIMO_VOICE_REF:-}" && -e "$MIMO_VOICE_REF" ]]; then
+  CANDIDATES+=("$MIMO_VOICE_REF")
+elif [[ -e "/usr/local/share/mimo-voice" ]]; then
+  CANDIDATES+=("/usr/local/share/mimo-voice")
+fi
+
+EXIST=()
+add_unique_rel() {
+  local abs="$1" rel existing
+  [[ -n "$abs" && -e "$abs" ]] || return 0
+  rel="${abs#/}"
+  [[ -n "$rel" ]] || return 0
+  for existing in "${EXIST[@]}"; do
+    [[ "$existing" == "$rel" ]] && return 0
+  done
+  EXIST+=("$rel")
+}
+
+for p in "${CANDIDATES[@]}"; do
+  add_unique_rel "$p"
+done
+
+if (( DRY_RUN )); then
+  echo "[dry-run] env=$ENV_FILE dest=$DEST out=$OUT keep=$KEEP log=$LOG min_entries=$MIN_ENTRIES min_bytes=$MIN_BYTES"
+  echo "[dry-run] 待备路径（${#EXIST[@]} 项）："
+  for p in "${EXIST[@]}"; do
+    echo "  - /$p"
+  done
+  exit 0
+fi
+
+mkdir -p "$DEST" || { log "FAIL 无法创建 $DEST"; echo "无法创建 $DEST" >&2; exit 1; }
+chmod 700 "$DEST"
+
+if [[ ${#EXIST[@]} -eq 0 ]]; then
+  log "FAIL 一个待备路径都不存在，请检查 QQBOT_BASE_DIR=$BASE_DIR"
+  echo "FAIL 一个待备路径都不存在，请检查 QQBOT_BASE_DIR=$BASE_DIR" >&2
+  exit 1
+fi
+
+RC=0
+tar czf "$OUT" -C / --warning=no-file-changed "${EXIST[@]}" 2>>"$LOG" || RC=$?
+if [[ "$RC" -gt 1 ]]; then
+  log "FAIL tar rc=$RC"
+  rm -f "$OUT"
+  exit 1
+fi
+
+COUNT=$(tar tzf "$OUT" 2>/dev/null | wc -l | tr -d '[:space:]')
+SIZE=$(stat -c %s "$OUT" 2>/dev/null || wc -c < "$OUT" | tr -d '[:space:]')
+COUNT="${COUNT:-0}"
+SIZE="${SIZE:-0}"
+if [[ "$COUNT" -lt "$MIN_ENTRIES" || "$SIZE" -lt "$MIN_BYTES" ]]; then
+  log "FAIL 包异常：条目 $COUNT（阈值 $MIN_ENTRIES），体积 $SIZE 字节（阈值 $MIN_BYTES）"
+  rm -f "$OUT"
+  exit 1
+fi
+
+chmod 600 "$OUT"
+
+OLD=$(ls -1t "$DEST"/${PREFIX}-*.tar.gz 2>/dev/null | tail -n +$((KEEP + 1)) || true)
+DEL=0
+if [[ -n "$OLD" ]]; then
+  DEL=$(printf '%s\n' "$OLD" | wc -l | tr -d '[:space:]')
+  printf '%s\n' "$OLD" | xargs -r rm -f
+fi
+
+HUMAN=$(du -h "$OUT" | cut -f1)
+log "OK $(basename "$OUT") $HUMAN 条目 $COUNT，清理旧包 $DEL"
+echo "OK $OUT（$HUMAN，$COUNT 个条目，清理 $DEL 个旧包）"
+exit 0

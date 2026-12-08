@@ -1,0 +1,32 @@
+MIT License
+
+Copyright (c) 2026 CnRuQi
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+Scope Notice (Assets & Third-Party Components):
+The MIT License above applies solely to the source code, patch scripts,
+operational tooling, configuration templates, and documentation authored in
+this repository. Community character preview images under `preview/` and
+optional third-party artwork or runtime dependencies referenced by this
+project are NOT relicensed under MIT; they remain subject to their respective
+upstream licenses, CC BY-NC-SA 4.0 terms, and personal non-commercial usage
+restrictions as documented in `THIRD-PARTY-NOTICES.md`.

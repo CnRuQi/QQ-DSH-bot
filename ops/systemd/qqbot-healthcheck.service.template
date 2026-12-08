@@ -1,0 +1,11 @@
+[Unit]
+Description=QQ-DSH-bot healthcheck (NapCat, {{DSH_SERVICE_NAME}}, LLM probe & proxy failover)
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=DSH_ENV_FILE={{ENV_FILE}}
+EnvironmentFile=-{{ENV_FILE}}
+Environment=PATH={{EXTRA_PATH}}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart={{BIN_DIR}}/qqbot-healthcheck
+Nice=5

@@ -1,0 +1,139 @@
+# 由 scripts/render-config.py 根据 config/deploy.config.json 渲染生成
+# 部署目标：{{DSH_HOME}}/profiles/{{DSH_PROFILE}}/cordis.patch.yml
+- id: dsh-qq-bot
+  config:
+    mode: forward
+    onebot:
+      # NapCat 容器内 HTTP 监听 3000（映射宿主 127.0.0.1:{{NAPCAT_HTTP_PORT}}），WS 监听 3001（映射宿主 127.0.0.1:{{NAPCAT_WS_PORT}}）
+      wsUrl: "ws://127.0.0.1:{{NAPCAT_WS_PORT}}"
+      httpUrl: "http://127.0.0.1:{{NAPCAT_HTTP_PORT}}"
+      # 与 NapCat onebot11.json 及 {{ENV_FILE}} 中的 ONEBOT_ACCESS_TOKEN 三端同步
+      accessToken: "{{ONEBOT_ACCESS_TOKEN}}"
+    group:
+      enabled: true
+      requireAt: {{GROUP_REQUIRE_AT}}
+      allow: {{ALLOW_GROUPS_YAML}}
+    private:
+      enabled: true
+      allow: {{ALLOW_PRIVATE_YAML}}
+    reply:
+      maxChars: 1200
+      ackAfterMs: 0
+      ackText: ""
+      contextHeader: true
+      firstTurnHint: "（提示：这是一次 QQ 聊天。请用简体中文、简洁自然的口语作答；不要输出 Markdown 表格，代码块保持简短。先看消息开头有没有 [QQ群 ...] 前缀，据此判断该用群里还是私聊的说法。）"
+    auth:
+      owners: [ "{{OWNER_QQ}}" ]
+      guestDshTools: {{GUEST_DSH_TOOLS}}
+      guestToolAllow: [ "qqbot" ]
+    perChatSession: true
+    workspace: "{{ROOM_DIR}}"
+- id: agent-default-model
+  config:
+    provider: "{{LLM_PROVIDER_ID}}"
+    model: "{{LLM_MODEL}}"
+- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      {{LLM_PROVIDER_ID}}:
+        displayName: "{{LLM_PROVIDER_ID}}"
+        apiKeyEnv: LLM_API_KEY
+        api: openai-completions
+        baseURL: "{{LLM_BASE_URL}}"
+        defaultInput: [ "text", "image" ]
+        defaultContextWindow: 262144
+        defaultMaxTokens: 16384
+        maxRequestImageBytes: 6291456
+        requestImageMaxBytes: 524288
+        models:
+          - id: "{{LLM_MODEL}}"
+            contextWindow: 131072
+            maxTokens: 8192
+            input: [ "text", "image" ]
+{{EXTRA_MODELS_YAML}}
+- id: sandbox
+  name: "@deepseek-ai/dsh-sandbox-local"
+- id: sandbox-policy
+  name: "@deepseek-ai/dsh-sandbox-policy"
+  config:
+    mode: workspace-write
+    workspaceRoot: "{{ROOM_DIR}}"
+- id: bash-sandbox
+  name: "@deepseek-ai/dsh-bash-sandbox"
+  config:
+    timeoutMs: 60000
+- id: web
+  name: "@deepseek-ai/dsh-web"
+  config:
+    searchProvider: ddg
+    fetchProvider: fs-quality-fetch
+# 禁用首轮标题 LLM 调用（避免每次新建/轮转 QQ 会话产生隐藏额外请求）
+- id: session-title-llm
+  name: "@deepseek-ai/dsh-session-title-first-prompt-llm"
+  disabled: true
+# 禁用 QQ 聊天不需要的宿主工具/运行时/开发上下文（不影响 WebUI 必需服务）
+- id: tool-working-directory
+  name: "@deepseek-ai/dsh-tool-working-directory"
+  disabled: true
+- id: ptc-runtime
+  name: "@deepseek-ai/dsh-ptc-runtime-node"
+  disabled: true
+- id: harness-dev-context
+  name: "@deepseek-ai/dsh-harness-dev-context"
+  disabled: true
+# 精简默认 standard preset：保留 QQ 聊天核心工具与压缩/裁剪管线，移除 coding/WebUI 冗余工具
+- id: preset-standard
+  name: "@deepseek-ai/dsh-agent-preset"
+  config:
+    id: standard
+    order: 1
+    plugins:
+      - id: persona
+        name: "@deepseek-ai/dsh-persona"
+        config:
+          prefix: "You are an AI assistant powered by the {{model}} model."
+      - id: agent-instructions
+        name: "@deepseek-ai/dsh-agent-instructions"
+        config:
+          maxBytes: 65536
+      - id: time-context
+        name: "@deepseek-ai/dsh-time-context"
+      - id: tool-bash
+        name: "@deepseek-ai/dsh-tool-bash"
+      - id: tool-fs
+        name: "@deepseek-ai/dsh-tool-fs"
+      - id: tool-fs-search
+        name: "@deepseek-ai/dsh-tool-fs-search"
+        config:
+          sampleOverCapGlobResults: false
+      - id: tool-web
+        name: "@deepseek-ai/dsh-tool-web"
+        config:
+          fetch: true
+          searchTimeoutMs: 60000
+{{ENABLE_SCHEDULE_TOOL_YAML}}
+      - id: compaction
+        name: "cordis:group"
+        group: true
+        isolate:
+          compaction: true
+          toolResultPruner: true
+        config:
+          - id: compaction-basic
+            name: "@deepseek-ai/dsh-compaction-basic"
+            config:
+              thresholdRatio: 0.7
+              headroomTokens: 16384
+              retainRatio: 0.2
+              maxTokens: 4096
+              compactionRetries: 1
+              maxOverflowRetries: 1
+          - id: command-compact
+            name: "@deepseek-ai/dsh-command-compact"
+          - id: tool-result-pruner
+            name: "@deepseek-ai/dsh-compaction-tool-result-pruner"
+            config:
+              thresholdChars: 8192
+              headChars: 4096
+              tailChars: 1024

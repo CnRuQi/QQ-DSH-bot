@@ -1,0 +1,10 @@
+[Unit]
+Description=Run QQ-DSH-bot proactive heartbeat every 45 minutes
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=45min
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

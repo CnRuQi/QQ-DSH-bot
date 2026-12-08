@@ -1,0 +1,122 @@
+#!/bin/bash
+# QQ-DSH-bot 启动前自动检查并幂等应用 dsh-qq-bot 补丁链
+#
+# 用法：
+#   dsh-apply-patches              校验并重打补丁（默认，供 systemd ExecStartPre 调用）
+#   dsh-apply-patches --check      仅校验补丁状态，不修改目标文件
+#   dsh-apply-patches --reapply    强制恢复备份并重打全部补丁
+#   dsh-apply-patches --help       显示帮助
+#
+# 应急放行：在 $DSH_ENV_FILE 中设置 PATCH_STRICT=0 后重启服务
+
+set -uo pipefail
+
+load_env_file() {
+  local file="$1" line key val
+  [[ -f "$file" && -r "$file" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*# || "$line" =~ ^[[:space:]]*$ ]] && continue
+    [[ "$line" == *=* ]] || continue
+    key="${line%%=*}"
+    val="${line#*=}"
+    key="${key#"${key%%[![:space:]]*}"}"
+    key="${key#export }"
+    key="${key#"${key%%[![:space:]]*}"}"
+    key="${key%"${key##*[![:space:]]}"}"
+    [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    if [[ ${#val} -ge 2 ]]; then
+      if [[ "${val:0:1}" == '"' && "${val: -1}" == '"' ]] || [[ "${val:0:1}" == "'" && "${val: -1}" == "'" ]]; then
+        val="${val:1:${#val}-2}"
+      fi
+    fi
+    if [[ -z "${!key+x}" ]]; then
+      printf -v "$key" '%s' "$val"
+      export "$key"
+    fi
+  done < "$file"
+}
+
+MODE_ARGS=()
+TARGET_ARG=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help)
+      cat <<'EOF'
+Usage: dsh-apply-patches [--check | --reapply] [QQBOT_LIB_DIR]
+
+Env vars (process env overrides DSH_ENV_FILE):
+  DSH_ENV_FILE      Env file path (default: /etc/qq-dsh-bot.env)
+  QQBOT_BASE_DIR    Install root (default: /opt/qq-dsh-bot)
+  DSH_HOME          DSH home dir (default: $QQBOT_BASE_DIR/harness)
+  DSH_PROFILE       DSH profile name (default: web)
+  QQBOT_LIB         Override dsh-qq-bot/lib path
+  QQBOT_PATCH_DIR   Patches directory (default: /usr/local/lib/qq-dsh-patches)
+  DSH_SERVICE_NAME  Systemd service name (default: dsh)
+  PATCH_STRICT      Set to 0 for emergency warn-only bypass
+EOF
+      exit 0
+      ;;
+    --check|--reapply)
+      MODE_ARGS+=("$1")
+      shift
+      ;;
+    *)
+      TARGET_ARG="$1"
+      shift
+      ;;
+  esac
+done
+
+ENV_FILE="${DSH_ENV_FILE:-/etc/qq-dsh-bot.env}"
+load_env_file "$ENV_FILE"
+
+BASE_DIR="${QQBOT_BASE_DIR:-/opt/qq-dsh-bot}"
+BASE_DIR="${BASE_DIR%/}"
+DSH_HOME="${DSH_HOME:-$BASE_DIR/harness}"
+DSH_HOME="${DSH_HOME%/}"
+DSH_PROFILE="${DSH_PROFILE:-web}"
+LIB="${TARGET_ARG:-${QQBOT_LIB:-$DSH_HOME/profiles/$DSH_PROFILE/node_modules/dsh-qq-bot/lib}}"
+PATCH_DIR="${QQBOT_PATCH_DIR:-/usr/local/lib/qq-dsh-patches}"
+PATCH_DIR="${PATCH_DIR%/}"
+SERVICE_NAME="${DSH_SERVICE_NAME:-dsh}"
+
+IS_CHECK=0
+for arg in "${MODE_ARGS[@]}"; do
+  [[ "$arg" == "--check" ]] && IS_CHECK=1
+done
+
+if [[ ! -f "$LIB/index.js" ]]; then
+  if (( IS_CHECK )); then
+    echo "[dsh-patches] FAIL 找不到目标插件：$LIB/index.js" >&2
+    exit 1
+  fi
+  echo "[dsh-patches] 跳过：尚未检测到 $LIB/index.js"
+  exit 0
+fi
+
+if [[ ! -f "$PATCH_DIR/apply_all.sh" ]]; then
+  if (( IS_CHECK )); then
+    echo "[dsh-patches] FAIL 找不到 $PATCH_DIR/apply_all.sh" >&2
+    exit 1
+  fi
+  echo "[dsh-patches] 找不到 $PATCH_DIR/apply_all.sh，跳过（不影响启动）" >&2
+  exit 0
+fi
+
+echo "[dsh-patches] $(date '+%F %T') 执行补丁脚本（lib=$LIB）"
+RC=0
+OUT=$(bash "$PATCH_DIR/apply_all.sh" "${MODE_ARGS[@]}" "$LIB" 2>&1) || RC=$?
+printf '%s\n' "$OUT"
+
+if [[ "$RC" -ne 0 ]]; then
+  echo "[dsh-patches] FAIL rc=$RC —— 补丁链不完整，拒绝启动" >&2
+  echo "[dsh-patches] 排查：bash $PATCH_DIR/apply_all.sh --check $LIB" >&2
+  echo "[dsh-patches] 应急放行：在 $ENV_FILE 加 PATCH_STRICT=0 后执行 systemctl restart $SERVICE_NAME" >&2
+  exit "$RC"
+fi
+
+echo "[dsh-patches] OK"
+exit 0

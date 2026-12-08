@@ -1,0 +1,164 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Patches, Syntax & Config Render E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Run 22-step patch chain & 31 behavior tests (Node)
+        run: node patches/test/run-test.mjs
+
+      - name: Run patch regression suite (Bash)
+        run: bash patches/test/run-test.sh
+
+      - name: Check Shell script syntax (bash -n)
+        run: |
+          set -euo pipefail
+          for script in \
+            patches/apply_all.sh \
+            patches/test/run-test.sh \
+            ops/dsh-apply-patches \
+            ops/qqbot-backup \
+            ops/qqbot-healthcheck \
+            scripts/bootstrap-server.sh \
+            scripts/deploy.sh \
+            scripts/verify-deployment.sh; do
+            bash -n "$script"
+          done
+
+      - name: Check Python AST & JSON validity
+        run: |
+          python3 -B - << 'PY'
+          import ast
+          import json
+          from pathlib import Path
+
+          root = Path(".")
+          py_files = sorted([*root.glob("ops/*.py"), *root.glob("scripts/*.py")])
+          assert py_files, "No Python scripts found"
+          for path in py_files:
+              ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+          print(f"[OK] Python AST passed ({len(py_files)} files)")
+
+          json_files = [
+              root / "config/deploy.config.example.json",
+              root / "config/deploy.config.schema.json",
+              root / "config/onebot11.json.template",
+              root / "config/dsh-memory-settings.json.template",
+          ]
+          for path in json_files:
+              json.loads(path.read_text(encoding="utf-8"))
+          print(f"[OK] JSON validation passed ({len(json_files)} files)")
+          PY
+
+      - name: Verify render-config.py rejects example placeholders
+        run: |
+          set -euo pipefail
+          if python3 -B scripts/render-config.py --config config/deploy.config.example.json --validate-only; then
+            echo "ERROR: render-config.py must reject placeholder config" >&2
+            exit 1
+          fi
+          echo "[OK] Placeholder config properly rejected"
+
+      - name: Run end-to-end config render, syntax & persona dry-check
+        run: |
+          set -euo pipefail
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+
+          python3 -B - "$TMP_DIR" << 'PY'
+          import json
+          import re
+          import secrets
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          tmp = Path(sys.argv[1])
+          base = json.loads(Path("config/deploy.config.example.json").read_text(encoding="utf-8"))
+
+          for preset in ("companion", "assistant"):
+              cfg = json.loads(json.dumps(base))
+              cfg["server"]["host"] = "192.0.2.10"
+              cfg["qq"]["owner_qq"] = "100000001"
+              cfg["qq"]["allow_groups"] = ["200000001"]
+              cfg["llm"]["base_url"] = "https://llm.ci.invalid/v1"
+              cfg["llm"]["api_key"] = "ci-dummy-" + secrets.token_hex(8)
+              cfg["llm"]["default_model"] = "ci-test-model"
+              cfg["persona"]["preset"] = preset
+
+              cfg_file = tmp / f"deploy.{preset}.json"
+              out_dir = tmp / f"rendered-{preset}"
+              cfg_file.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+              subprocess.run(
+                  [
+                      sys.executable, "-B", "scripts/render-config.py",
+                      "--init-secrets",
+                      "--config", str(cfg_file),
+                      "--output-dir", str(out_dir),
+                  ],
+                  check=True,
+              )
+
+              env_path = out_dir / "config/dsh.env"
+              subprocess.run(["bash", "-n", str(env_path)], check=True)
+              json.loads((out_dir / "config/onebot11.json").read_text(encoding="utf-8"))
+              json.loads((out_dir / "config/dsh-memory-settings.json").read_text(encoding="utf-8"))
+
+              for fpath in sorted(out_dir.rglob("*")):
+                  if not fpath.is_file():
+                      continue
+                  content = fpath.read_text(encoding="utf-8")
+                  unresolved = re.findall(r"\{\{[A-Z][A-Z0-9_]*\}\}", content)
+                  assert not unresolved, f"Unresolved placeholders in {fpath}: {unresolved}"
+
+              subprocess.run(
+                  [
+                      sys.executable, "-B", "ops/qqbot-probes.py",
+                      "--dry-check",
+                      "--persona", str(out_dir / "workspace/AGENTS.md"),
+                      "--env-file", str(env_path),
+                  ],
+                  check=True,
+              )
+
+              if preset == "companion":
+                  subprocess.run(
+                      [
+                          sys.executable, "-B", "scripts/deploy.py",
+                          "preflight", "--offline",
+                          "--config", str(cfg_file),
+                      ],
+                      check=True,
+                  )
+              print(f"[OK] E2E render & dry-check passed for preset={preset}")
+          PY

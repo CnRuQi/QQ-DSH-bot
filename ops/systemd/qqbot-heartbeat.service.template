@@ -1,0 +1,13 @@
+[Unit]
+Description=QQ-DSH-bot proactive heartbeat (zero resident memory, quiet-hours & rate limited)
+After=network-online.target
+
+[Service]
+# Runs as root to read 0600 {{ENV_FILE}} and persist {{STATE_DIR}}/proactive-state.json;
+# pending handoff file under {{OPS_LOGS_DIR}} is automatically chowned to {{DSH_USER}}:{{DSH_GROUP}} (0640).
+Type=oneshot
+Environment=DSH_ENV_FILE={{ENV_FILE}}
+EnvironmentFile=-{{ENV_FILE}}
+Environment=PATH={{EXTRA_PATH}}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart={{BIN_DIR}}/qqbot-heartbeat.py
+Nice=10

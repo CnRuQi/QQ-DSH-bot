@@ -1,0 +1,122 @@
+{
+  "$schema": "./deploy.config.schema.json",
+  "server": {
+    "host": "REPLACE_WITH_SERVER_IP",
+    "ssh_port": 22,
+    "ssh_user": "root",
+    "ssh_key_path": "~/.ssh/id_ed25519",
+    "use_sudo": false,
+    "install_dir": "/opt/qq-dsh-bot",
+    "room_subdir": "room",
+    "dsh_user": "dsh",
+    "dsh_group": "dsh",
+    "dsh_user_home": "/var/lib/dsh",
+    "dsh_profile": "web",
+    "dsh_service_name": "dsh",
+    "dsh_bin": "/usr/local/bin/dsh",
+    "dsh_web_port": 3080,
+    "env_file": "/etc/qq-dsh-bot.env",
+    "state_dir": "/var/lib/qq-dsh-bot",
+    "backup_dir": "/var/backups/qq-dsh-bot",
+    "backup_log": "/var/log/qq-dsh-bot-backup.log",
+    "backup_keep": 7,
+    "bin_dir": "/usr/local/bin",
+    "patch_dir": "/usr/local/lib/qq-dsh-patches",
+    "napcat_container_name": "napcat",
+    "napcat_image": "mlikiowa/napcat-docker:latest",
+    "napcat_http_port": 13000,
+    "napcat_ws_port": 3001,
+    "napcat_webui_port": 6099,
+    "dsh_qq_bot_version": "0.6.1",
+    "install_dsh_memory": true,
+    "install_sharp": true
+  },
+  "qq": {
+    "bot_qq": "",
+    "owner_qq": "REPLACE_WITH_OWNER_QQ",
+    "owner_nickname": "Owner",
+    "allow_private": [],
+    "allow_groups": [],
+    "group_require_at": false,
+    "guest_dsh_tools": false,
+    "onebot_access_token": "AUTO_GENERATE"
+  },
+  "llm": {
+    "provider_id": "openai-compat",
+    "base_url": "https://api.example.com/v1",
+    "api_key": "sk-REPLACE_WITH_YOUR_API_KEY",
+    "default_model": "REPLACE_WITH_MODEL_ID",
+    "temperature": 0.75,
+    "extra_models": [],
+    "vision_native": true,
+    "vision_max_tokens": 2048,
+    "vision_api_key": "",
+    "vision_base_url": "",
+    "vision_model": "",
+    "vision_download": true,
+    "vision_timeout_ms": 25000
+  },
+  "network": {
+    "proxy_enabled": false,
+    "http_proxy": "",
+    "https_proxy": "",
+    "proxy_service_name": ""
+  },
+  "voice": {
+    "mimo_api_key": "",
+    "mimo_tts_url": "",
+    "mimo_tts_model": "",
+    "mimo_voice_ref": "",
+    "edge_tts_voice": "zh-CN-XiaoyiNeural"
+  },
+  "behavior": {
+    "merge_ms": 10000,
+    "merge_private_ms": 10000,
+    "merge_group_ms": 30000,
+    "merge_group_direct_ms": 5000,
+    "merge_group_max_ms": 120000,
+    "prefilter": "shadow",
+    "session_max_events": 800,
+    "session_max_bytes": 163840,
+    "rollover_max_bytes": 12288,
+    "rollover_max_turns": 16,
+    "state_inject": true,
+    "state_mood_max_bytes": 1500,
+    "state_groups_ttl_ms": 300000,
+    "drop_tools": "domain_search,advanced_search,free_search_test,platform_search,multi_search,video_search,research,cache_search",
+    "strip_free_search_prompt": true,
+    "poke_group": false,
+    "poke_cooldown_ms": 30000,
+    "poke_max_per_window": 3,
+    "steal_private": false,
+    "steal_max": 80,
+    "enable_schedule_tool": false
+  },
+  "proactive": {
+    "enabled": false,
+    "start_hour": 9,
+    "end_hour": 23,
+    "max_per_day": 2,
+    "min_idle_hours": 5,
+    "min_gap_hours": 3,
+    "ttl_ms": 43200000
+  },
+  "ops": {
+    "alert_model_direct": false,
+    "probe_timeout": 20,
+    "probe_retries": 2,
+    "alert_webhook_url": ""
+  },
+  "persona": {
+    "preset": "companion",
+    "custom_file": "",
+    "bot_name": "小鲸鱼",
+    "bot_nickname": "小鲸鱼",
+    "aliases": [
+      "小鲸鱼"
+    ],
+    "owner_title": "主人",
+    "favorite_number": "27",
+    "other_bot_names": []
+  }
+}

@@ -1,0 +1,499 @@
+#!/bin/bash
+# QQ-DSH-bot 健康检查：三层探活 + HTTP 401/403 精准归因 + 可选代理自动降级与恢复 + QQ/Webhook 告警 + --dry 严格只读
+#
+# 手动：qqbot-healthcheck              正常跑一次
+#       qqbot-healthcheck --dry        只检查、打印决策、绝不修改任何状态或文件
+#       qqbot-healthcheck --test-alert 发条测试消息验证告警链路
+# 定时：systemd qqbot-healthcheck.timer 每 2 分钟
+# 状态：$QQBOT_STATE_DIR/healthcheck.state ／ 人读版 $QQBOT_STATE_DIR/healthcheck-status.txt
+
+set -uo pipefail
+
+load_env_file() {
+  local file="$1" line key val
+  [[ -f "$file" && -r "$file" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*# || "$line" =~ ^[[:space:]]*$ ]] && continue
+    [[ "$line" == *=* ]] || continue
+    key="${line%%=*}"
+    val="${line#*=}"
+    key="${key#"${key%%[![:space:]]*}"}"
+    key="${key#export }"
+    key="${key#"${key%%[![:space:]]*}"}"
+    key="${key%"${key##*[![:space:]]}"}"
+    [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    if [[ ${#val} -ge 2 ]]; then
+      if [[ "${val:0:1}" == '"' && "${val: -1}" == '"' ]] || [[ "${val:0:1}" == "'" && "${val: -1}" == "'" ]]; then
+        val="${val:1:${#val}-2}"
+      fi
+    fi
+    if [[ -z "${!key+x}" ]]; then
+      printf -v "$key" '%s' "$val"
+      export "$key"
+    fi
+  done < "$file"
+}
+
+DRY=0
+TEST_ALERT=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help)
+      cat <<'EOF'
+Usage: qqbot-healthcheck [--dry | --test-alert]
+
+Options:
+  --dry         Strict read-only check; never modifies state, env, services, or sends alerts
+  --test-alert  Send a test notification through NapCat (and/or Webhook)
+  --help        Show this help
+
+Key env vars (process env overrides DSH_ENV_FILE):
+  DSH_ENV_FILE           Env file path (default: /etc/qq-dsh-bot.env)
+  BOT_NAME               Display name for alerts (default: QQ-DSH-bot)
+  OWNER_QQ               Owner QQ number for private alerts (optional; empty skips QQ alert)
+  DSH_SERVICE_NAME       DSH systemd service name (default: dsh)
+  NAPCAT_HTTP_URL        NapCat OneBot HTTP base URL (default: http://127.0.0.1:13000)
+  NAPCAT_WEBUI_PORT      NapCat WebUI port mentioned in recovery hint (default: 6099)
+  ONEBOT_ACCESS_TOKEN    OneBot HTTP bearer token (optional)
+  LLM_BASE_URL           OpenAI-compatible LLM base URL (required for LLM probe)
+  LLM_API_KEY            LLM API key (fallback: OPENAI_API_KEY)
+  LLM_MODELS_URL         Override /models probe URL (default: $LLM_BASE_URL/models)
+  PROXY_ENABLED          1 to enable proxy probe & failover, 0 for direct-only (default: 0)
+  PROXY_SERVICE_NAME     Optional systemd unit name for local proxy (empty skips systemctl check)
+  HTTP_PROXY/HTTPS_PROXY Proxy endpoint when PROXY_ENABLED=1
+  ALERT_WEBHOOK_URL      Optional fallback webhook URL (JSON {"text": "..."})
+  QQBOT_STATE_DIR        State directory (default: /var/lib/qq-dsh-bot)
+EOF
+      exit 0
+      ;;
+    --dry|--dry-run)
+      DRY=1
+      shift
+      ;;
+    --test-alert)
+      TEST_ALERT=1
+      shift
+      ;;
+    *)
+      echo "Unknown argument: $1 (try --help)" >&2
+      exit 2
+      ;;
+  esac
+done
+
+ENV_FILE="${DSH_ENV_FILE:-/etc/qq-dsh-bot.env}"
+load_env_file "$ENV_FILE"
+
+BOT_NAME="${BOT_NAME:-QQ-DSH-bot}"
+OWNER_QQ="${OWNER_QQ:-}"
+DSH_SERVICE="${DSH_SERVICE_NAME:-dsh}"
+NAPCAT="${NAPCAT_HTTP_URL:-http://127.0.0.1:13000}"
+NAPCAT="${NAPCAT%/}"
+NAPCAT_WEBUI_PORT="${NAPCAT_WEBUI_PORT:-6099}"
+ONEBOT_TOKEN="${ONEBOT_ACCESS_TOKEN:-}"
+NAPCAT_AUTH_ARGS=()
+[[ -n "$ONEBOT_TOKEN" ]] && NAPCAT_AUTH_ARGS=(-H "Authorization: Bearer $ONEBOT_TOKEN")
+
+PROXY_ENABLED="${PROXY_ENABLED:-0}"
+PROXY_SERVICE="${PROXY_SERVICE_NAME:-}"
+PROXY="${PROXY_URL:-${HTTPS_PROXY:-${HTTP_PROXY:-}}}"
+
+LLM_KEY="${LLM_API_KEY:-${OPENAI_API_KEY:-}}"
+LLM_BASE="${LLM_BASE_URL:-}"
+if [[ -n "${LLM_MODELS_URL:-}" ]]; then
+  MODELS_URL="$LLM_MODELS_URL"
+elif [[ -n "$LLM_BASE" ]]; then
+  MODELS_URL="${LLM_BASE%/}/models"
+else
+  MODELS_URL=""
+fi
+
+WEBHOOK="${ALERT_WEBHOOK_URL:-}"
+STATE_DIR="${QQBOT_STATE_DIR:-${HC_STATE_DIR:-/var/lib/qq-dsh-bot}}"
+STATE_DIR="${STATE_DIR%/}"
+STATE="$STATE_DIR/healthcheck.state"
+STATUS="$STATE_DIR/healthcheck-status.txt"
+THRESHOLD="${HC_THRESHOLD:-2}"
+COOLDOWN="${HC_COOLDOWN:-3600}"
+PROBE_TIMEOUT="${HC_PROBE_TIMEOUT:-20}"
+PROBE_RETRIES="${HC_PROBE_RETRIES:-2}"
+ALERT_MODEL_DIRECT="${HC_ALERT_MODEL_DIRECT:-0}"
+FORCE_MODEL_FAIL="${HC_FORCE_MODEL_FAIL:-0}"
+
+json_escape() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\r\n' '  '
+}
+
+is_valid_qq() {
+  [[ "$1" =~ ^[0-9]{5,15}$ ]]
+}
+
+if (( TEST_ALERT )); then
+  SAFE_BOT=$(json_escape "$BOT_NAME")
+  SENT_ANY=0
+  if is_valid_qq "$OWNER_QQ"; then
+    R=$(curl -s --noproxy '*' -m 8 "${NAPCAT_AUTH_ARGS[@]}" -H 'Content-Type: application/json' \
+      -d "{\"user_id\":$OWNER_QQ,\"auto_escape\":false,\"message\":[{\"type\":\"text\",\"data\":{\"text\":\"[$SAFE_BOT 体检] 测试消息 —— 收到说明告警链路是通的，请忽略本条。\"}}]}" \
+      "$NAPCAT/send_private_msg" 2>/dev/null || true)
+    if printf '%s' "$R" | grep -q '"retcode":0'; then
+      echo "QQ 测试消息已发出（retcode 0），请查看 QQ。"
+      SENT_ANY=1
+    else
+      echo "QQ 测试消息发送失败：$R" >&2
+    fi
+  else
+    echo "未配置有效 OWNER_QQ（请检查 $ENV_FILE），跳过 QQ 测试。" >&2
+  fi
+
+  if (( ! SENT_ANY )) && [[ -n "$WEBHOOK" ]]; then
+    if curl -fsS -m 8 -H 'Content-Type: application/json' \
+      -d "{\"text\":\"[$SAFE_BOT 体检] 测试消息 —— 收到说明 Webhook 告警链路是通的，请忽略本条。\"}" \
+      "$WEBHOOK" >/dev/null 2>&1; then
+      echo "Webhook 测试消息已发出。"
+      SENT_ANY=1
+    else
+      echo "Webhook 测试消息发送失败。" >&2
+    fi
+  fi
+
+  if (( SENT_ANY )); then
+    exit 0
+  fi
+  echo "告警测试失败：请检查 OWNER_QQ、NapCat 连接或 ALERT_WEBHOOK_URL。" >&2
+  exit 1
+fi
+
+if (( ! DRY )); then
+  mkdir -p "$STATE_DIR" 2>/dev/null
+  touch "$STATE" 2>/dev/null || true
+fi
+
+get() {
+  [[ -f "$STATE" ]] || return 1
+  grep -E "^$1=" "$STATE" 2>/dev/null | tail -1 | cut -d= -f2-
+}
+
+setk() {
+  (( DRY )) && return 0
+  local k="$1" v="$2"
+  if grep -qE "^$k=" "$STATE" 2>/dev/null; then
+    sed -i "s|^$k=.*|$k=$v|" "$STATE"
+  else
+    printf '%s=%s\n' "$k" "$v" >> "$STATE"
+  fi
+}
+
+set_env_var() {
+  local k="$1" v="$2"
+  if [[ -f "$ENV_FILE" ]] && grep -qE "^${k}=" "$ENV_FILE" 2>/dev/null; then
+    sed -i "s|^${k}=.*|${k}=${v}|" "$ENV_FILE"
+  else
+    mkdir -p "$(dirname "$ENV_FILE")" 2>/dev/null || true
+    printf '%s=%s\n' "$k" "$v" >> "$ENV_FILE"
+  fi
+  chmod 600 "$ENV_FILE" 2>/dev/null || true
+}
+
+say() { echo "[体检 $(date '+%T')] $*"; }
+
+alert() {
+  local key="$1" msg="$2" now last
+  now=$(date +%s)
+  last=$(get "ALERT_$key" || echo 0)
+  last="${last:-0}"
+  if (( now - last < COOLDOWN )); then
+    say "（$key 告警冷却中，跳过：$msg）"
+    return 0
+  fi
+  if (( DRY )); then
+    say "[dry] 本应告警 owner：$msg"
+    return 0
+  fi
+
+  local safe_msg safe_bot payload resp delivered=0
+  safe_msg=$(json_escape "$msg")
+  safe_bot=$(json_escape "$BOT_NAME")
+
+  if is_valid_qq "$OWNER_QQ"; then
+    payload="{\"user_id\":$OWNER_QQ,\"auto_escape\":false,\"message\":[{\"type\":\"text\",\"data\":{\"text\":\"[$safe_bot 告警] $safe_msg\"}}]}"
+    resp=$(curl -s --noproxy '*' -m 8 "${NAPCAT_AUTH_ARGS[@]}" -H 'Content-Type: application/json' -d "$payload" "$NAPCAT/send_private_msg" 2>/dev/null || true)
+    if printf '%s' "$resp" | grep -q '"retcode":0'; then
+      delivered=1
+      say "已通过 QQ 告警 owner：$msg"
+    else
+      say "QQ 告警未送达（NapCat 离线或失败）：$msg"
+    fi
+  else
+    say "未配置有效 OWNER_QQ，跳过 QQ 告警：$msg"
+  fi
+
+  if (( ! delivered )) && [[ -n "$WEBHOOK" ]]; then
+    if curl -fsS -m 8 -H 'Content-Type: application/json' \
+      -d "{\"text\":\"[$safe_bot 告警] $safe_msg\"}" "$WEBHOOK" >/dev/null 2>&1; then
+      delivered=1
+      say "已通过 Webhook 兜底告警：$msg"
+    else
+      say "Webhook 告警也失败"
+    fi
+  fi
+
+  if (( delivered )); then
+    setk "ALERT_$key" "$now"
+  fi
+}
+
+# ── 探测 ────────────────────────────────────────────────────────────────────
+NAP=$(curl -s --noproxy '*' -m 8 "${NAPCAT_AUTH_ARGS[@]}" "$NAPCAT/get_login_info" 2>/dev/null | grep -o '"retcode":0' || true)
+[[ -n "$NAP" ]] && NAP_OK=1 || NAP_OK=0
+
+DSH_OK=0
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl is-active --quiet "$DSH_SERVICE" && DSH_OK=1
+fi
+
+if [[ "$PROXY_ENABLED" == "0" ]]; then
+  PROXY_SVC_OK=1
+  PROXY_SVC_LABEL="off"
+elif [[ -z "$PROXY_SERVICE" ]]; then
+  PROXY_SVC_OK=1
+  PROXY_SVC_LABEL="external"
+else
+  PROXY_SVC_OK=0
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl is-active --quiet "$PROXY_SERVICE" && PROXY_SVC_OK=1
+  fi
+  PROXY_SVC_LABEL=$([[ $PROXY_SVC_OK == 1 ]] && echo ok || echo down)
+fi
+
+probe_code() {
+  local attempt=1 code="000"
+  local auth_args=()
+  [[ -n "$LLM_KEY" ]] && auth_args=(-H "Authorization: Bearer $LLM_KEY")
+  while (( attempt <= PROBE_RETRIES )); do
+    code=$(curl -s "$@" --connect-timeout 8 -m "$PROBE_TIMEOUT" -o /dev/null -w '%{http_code}' \
+      "${auth_args[@]}" "$MODELS_URL" 2>/dev/null || true)
+    code="${code//[^0-9]/}"
+    [[ -z "$code" ]] && code="000"
+    if [[ "$code" == "200" || "$code" == "401" || "$code" == "403" || "$code" == "429" ]]; then
+      break
+    fi
+    (( attempt < PROBE_RETRIES )) && sleep 2
+    attempt=$(( attempt + 1 ))
+  done
+  echo "$code"
+}
+
+classify_code() {
+  case "$1" in
+    200) echo "ok" ;;
+    401|403) echo "auth_error($1)" ;;
+    429) echo "rate_limit(429)" ;;
+    5*) echo "upstream_error($1)" ;;
+    000) echo "timeout/unreachable" ;;
+    *) echo "http_$1" ;;
+  esac
+}
+
+if [[ -z "$MODELS_URL" ]]; then
+  DIRECT_CODE="000"
+  DIRECT_OK=0
+  DIRECT_LABEL="unconfigured"
+  MODEL_CODE="000"
+  MODEL_OK=0
+  MODEL_LABEL="unconfigured"
+  CUR_MODE=$([[ "$PROXY_ENABLED" == "0" ]] && echo direct || echo proxy)
+  say "napcat=$([[ $NAP_OK == 1 ]] && echo ok || echo down) ${DSH_SERVICE}=$([[ $DSH_OK == 1 ]] && echo ok || echo down) proxy=$PROXY_SVC_LABEL model=unconfigured（请检查 $ENV_FILE 中 LLM_BASE_URL）"
+else
+  DIRECT_CODE=$(probe_code --noproxy '*')
+  [[ "$DIRECT_CODE" == "200" ]] && DIRECT_OK=1 || DIRECT_OK=0
+  DIRECT_LABEL=$(classify_code "$DIRECT_CODE")
+
+  if [[ "$PROXY_ENABLED" == "0" ]]; then
+    MODEL_CODE="$DIRECT_CODE"
+    MODEL_OK="$DIRECT_OK"
+    MODEL_LABEL="$DIRECT_LABEL"
+    CUR_MODE="direct"
+    say "napcat=$([[ $NAP_OK == 1 ]] && echo ok || echo down) ${DSH_SERVICE}=$([[ $DSH_OK == 1 ]] && echo ok || echo down) proxy=off model(直连)=$DIRECT_LABEL mode=direct"
+  else
+    if [[ "$FORCE_MODEL_FAIL" == "1" ]]; then
+      MODEL_CODE="000"
+      say "（测试开关：强制判定 model 代理链路失败）"
+    elif [[ -z "$PROXY" ]]; then
+      MODEL_CODE="000"
+      say "（警告：PROXY_ENABLED=1 但未配置 HTTP_PROXY/HTTPS_PROXY/PROXY_URL）"
+    else
+      MODEL_CODE=$(probe_code -x "$PROXY")
+    fi
+    [[ "$MODEL_CODE" == "200" ]] && MODEL_OK=1 || MODEL_OK=0
+    MODEL_LABEL=$(classify_code "$MODEL_CODE")
+    CUR_MODE=$(get MODE || true)
+    CUR_MODE="${CUR_MODE:-proxy}"
+    say "napcat=$([[ $NAP_OK == 1 ]] && echo ok || echo down) ${DSH_SERVICE}=$([[ $DSH_OK == 1 ]] && echo ok || echo down) proxy(${PROXY_SERVICE:-none})=$PROXY_SVC_LABEL model(代理)=$MODEL_LABEL direct=$DIRECT_LABEL mode=$CUR_MODE"
+  fi
+fi
+
+bump() {
+  local k="$1" ok="$2" cur n
+  cur=$(get "$k" || echo 0)
+  cur="${cur:-0}"
+  if [[ "$ok" == "1" ]]; then n=0; else n=$(( cur + 1 )); fi
+  setk "$k" "$n"
+  echo "$n"
+}
+
+mark() { setk "ST_$1" "$2"; }
+
+ACTIONS=()
+
+# NapCat：绝不自动重启容器（重启会导致 QQ 掉线）
+N=$(bump FAIL_NAPCAT "$NAP_OK")
+if (( NAP_OK == 1 )); then
+  if [[ $(get ST_NAPCAT || echo ok) == "bad" ]]; then
+    alert napcat_recover "NapCat 已恢复在线，消息收发正常。"
+  fi
+  mark NAPCAT ok
+else
+  if (( N >= THRESHOLD )); then
+    alert napcat "NapCat 掉线超过 $((THRESHOLD * 2)) 分钟（请通过 SSH 隧道访问 WebUI 127.0.0.1:${NAPCAT_WEBUI_PORT} 扫码恢复，不要直接 docker restart）。"
+  fi
+  mark NAPCAT bad
+fi
+
+# DSH 服务：异常自动拉起
+N=$(bump FAIL_DSH "$DSH_OK")
+if (( DSH_OK == 1 )); then
+  if [[ $(get ST_DSH || echo ok) == "bad" ]]; then
+    alert dsh_recover "${DSH_SERVICE} 服务已恢复运行。"
+  fi
+  mark DSH ok
+else
+  if (( N >= THRESHOLD )); then
+    if (( ! DRY )); then
+      say "${DSH_SERVICE} 连续 $N 次不活跃，尝试拉起"
+      systemctl start "$DSH_SERVICE" 2>/dev/null && ACTIONS+=("start $DSH_SERVICE")
+    else
+      say "[dry] 本应 systemctl start $DSH_SERVICE"
+    fi
+    alert dsh "${DSH_SERVICE} 服务停止，已尝试自动拉起；如仍异常请执行 journalctl -u ${DSH_SERVICE} -n 60。"
+  fi
+  mark DSH bad
+fi
+
+# 可选代理服务：仅 PROXY_ENABLED!=0 且配置了 PROXY_SERVICE_NAME 时巡检并自动拉起
+if [[ "$PROXY_ENABLED" != "0" && -n "$PROXY_SERVICE" ]]; then
+  N=$(bump FAIL_PROXY_SVC "$PROXY_SVC_OK")
+  if (( PROXY_SVC_OK == 1 )); then
+    if [[ $(get ST_PROXY_SVC || echo ok) == "bad" ]]; then
+      alert proxy_svc_recover "代理服务 ${PROXY_SERVICE} 已恢复。"
+    fi
+    mark PROXY_SVC ok
+  else
+    if (( N >= THRESHOLD )); then
+      if (( ! DRY )); then
+        say "代理服务 ${PROXY_SERVICE} 连续 $N 次不活跃，尝试拉起"
+        systemctl start "$PROXY_SERVICE" 2>/dev/null && ACTIONS+=("start $PROXY_SERVICE")
+      else
+        say "[dry] 本应 systemctl start $PROXY_SERVICE"
+      fi
+      alert proxy_svc "代理服务 ${PROXY_SERVICE} 停止，已尝试自动拉起。"
+    fi
+    mark PROXY_SVC bad
+  fi
+fi
+
+# 模型接口链路 + 401/403 精准归因 + 代理自动降级/恢复
+if [[ -n "$MODELS_URL" ]]; then
+  MODE="$CUR_MODE"
+  N=$(bump FAIL_MODEL "$MODEL_OK")
+  if [[ "$PROXY_ENABLED" == "0" ]]; then
+    if (( DIRECT_OK == 1 )); then
+      if [[ "$ALERT_MODEL_DIRECT" == "1" && $(get ST_MODEL || echo ok) == "bad" ]] && (( $(get ALERT_model_down || echo 0) > $(get ALERT_model_recover || echo 0) )); then
+        setk ALERT_model_recover 0
+        alert model_recover "模型接口（直连）已恢复。"
+      fi
+      setk MODE direct
+      mark MODEL ok
+    else
+      if (( N >= THRESHOLD )); then
+        if [[ "$DIRECT_CODE" == "401" || "$DIRECT_CODE" == "403" ]]; then
+          say "模型直连返回 HTTP $DIRECT_CODE（令牌无效/权限不足）"
+          alert model_auth "模型接口返回 HTTP $DIRECT_CODE（令牌无效或权限不足），请更新 ${ENV_FILE} 中的 LLM_API_KEY 并重启 ${DSH_SERVICE}。"
+        else
+          if [[ "$ALERT_MODEL_DIRECT" == "1" ]]; then
+            say "模型直连异常($DIRECT_LABEL)"
+            alert model_down "模型接口直连异常（$DIRECT_LABEL）。"
+          else
+            say "模型直连异常($DIRECT_LABEL)（已静默 QQ 推送，仅记日志）"
+          fi
+        fi
+      fi
+      mark MODEL bad
+    fi
+  elif (( MODEL_OK == 1 )); then
+    if [[ "$MODE" == "direct" ]]; then
+      say "代理链路恢复，切回代理模式"
+      if (( ! DRY )); then
+        set_env_var NODE_USE_ENV_PROXY 1
+        systemctl restart "$DSH_SERVICE" && ACTIONS+=("恢复 NODE_USE_ENV_PROXY=1 + restart $DSH_SERVICE")
+        setk MODE proxy
+      else
+        say "[dry] 本应恢复 NODE_USE_ENV_PROXY=1 并重启 $DSH_SERVICE"
+      fi
+      alert model_recover "代理链路恢复，已切回正常模式（NODE_USE_ENV_PROXY=1）。"
+    elif [[ $(get ST_MODEL || echo ok) == "bad" ]]; then
+      alert model_recover "模型接口已恢复。"
+    fi
+    mark MODEL ok
+  else
+    if (( N >= THRESHOLD )); then
+      if [[ "$MODEL_CODE" == "401" || "$MODEL_CODE" == "403" || "$DIRECT_CODE" == "401" || "$DIRECT_CODE" == "403" ]]; then
+        say "模型返回 HTTP 401/403（proxy=$MODEL_CODE, direct=$DIRECT_CODE：令牌无效/权限不足），不触发无意义降级"
+        alert model_auth "模型接口返回 HTTP 401/403（令牌无效或权限不足），请更新 ${ENV_FILE} 中的 LLM_API_KEY 并重启 ${DSH_SERVICE}。"
+      elif (( DIRECT_OK == 1 )); then
+        if [[ "$MODE" != "direct" ]]; then
+          say "model 走代理失败($MODEL_LABEL)、直连可用 → 自动降级"
+          if (( ! DRY )); then
+            set_env_var NODE_USE_ENV_PROXY 0
+            systemctl restart "$DSH_SERVICE" && ACTIONS+=("降级 NODE_USE_ENV_PROXY=0 + restart $DSH_SERVICE")
+            setk MODE direct
+          else
+            say "[dry] 本应降级 NODE_USE_ENV_PROXY=0 并重启 $DSH_SERVICE"
+          fi
+          alert model "代理模型接口失败（$MODEL_LABEL），已自动切换直连模式（NODE_USE_ENV_PROXY=0）。"
+        else
+          say "代理仍失败($MODEL_LABEL)，维持直连降级模式"
+        fi
+      else
+        say "model($MODEL_LABEL) 与 direct($DIRECT_LABEL) 均异常，降级无法恢复"
+        alert model_down "模型接口走代理($MODEL_LABEL)与直连($DIRECT_LABEL)均不通。"
+      fi
+    fi
+    mark MODEL bad
+  fi
+fi
+
+if (( ! DRY )); then
+  FINAL_MODE=$(get MODE || true)
+  FINAL_MODE="${FINAL_MODE:-$CUR_MODE}"
+  {
+    echo "时间: $(date '+%F %T')"
+    echo "napcat=$([[ $NAP_OK == 1 ]] && echo ok || echo down)  ${DSH_SERVICE}=$([[ $DSH_OK == 1 ]] && echo ok || echo down)  proxy=$PROXY_SVC_LABEL"
+    if [[ -z "$MODELS_URL" ]]; then
+      echo "model=unconfigured  当前模式=$FINAL_MODE"
+    elif [[ "$PROXY_ENABLED" == "0" ]]; then
+      echo "model(直连)=$DIRECT_LABEL  当前模式=direct"
+    else
+      echo "model(代理)=$MODEL_LABEL  direct=$DIRECT_LABEL  当前模式=$FINAL_MODE"
+    fi
+    echo "动作: ${ACTIONS[*]:-无}"
+  } > "$STATUS"
+fi
+
+if (( ${#ACTIONS[@]} > 0 )); then
+  say "本轮动作：${ACTIONS[*]}"
+fi
+say "完成（$( [[ $DRY == 1 ]] && echo dry || echo 正常 )）"
+exit 0

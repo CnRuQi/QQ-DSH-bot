@@ -1,0 +1,44 @@
+# Single Source of Truth local deployment config & rendered artifacts (NEVER commit)
+config/deploy.config.json
+.rendered/
+workspace/AGENTS.md
+workspace/*.local.*
+config/cordis.patch.yml
+config/dsh.env
+config/onebot11.json
+config/onebot11_*.json
+config/dsh-memory-settings.json
+
+# Legacy or local override files
+scripts/deploy.local.psd1
+*.local.*
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+dsh.env
+qq-dsh-bot.env
+
+# SSH private keys & certificates
+*.pem
+*.key
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+
+# Archives, runtime logs & telemetry
+*.tar.gz
+*.tgz
+ops-logs/
+*.jsonl
+
+# Local caches & bytecode
+.graphflow/
+__pycache__/
+*.py[cod]
+
+# OS junk
+.DS_Store
+Thumbs.db

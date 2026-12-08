@@ -1,0 +1,806 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/QQ-DSH-bot/deploy.config.schema.json",
+  "title": "QQ-DSH-bot Single Source of Truth Deployment Configuration",
+  "description": "复制 config/deploy.config.example.json 为 config/deploy.config.json 后填写，通过 scripts/render-config.py 渲染全部线上配置、人格卡与 systemd 单元。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "server",
+    "qq",
+    "llm",
+    "network",
+    "voice",
+    "behavior",
+    "proactive",
+    "ops",
+    "persona"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "可选 JSON Schema 路径引用"
+    },
+    "server": {
+      "type": "object",
+      "description": "目标 Linux 服务器连接、路径、系统用户与 NapCat 容器参数",
+      "additionalProperties": false,
+      "required": [
+        "host",
+        "ssh_port",
+        "ssh_user",
+        "ssh_key_path",
+        "use_sudo",
+        "install_dir",
+        "room_subdir",
+        "dsh_user",
+        "dsh_group",
+        "dsh_user_home",
+        "dsh_profile",
+        "dsh_service_name",
+        "dsh_bin",
+        "dsh_web_port",
+        "env_file",
+        "state_dir",
+        "backup_dir",
+        "backup_log",
+        "backup_keep",
+        "bin_dir",
+        "patch_dir",
+        "napcat_container_name",
+        "napcat_image",
+        "napcat_http_port",
+        "napcat_ws_port",
+        "napcat_webui_port",
+        "dsh_qq_bot_version",
+        "install_dsh_memory",
+        "install_sharp"
+      ],
+      "properties": {
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "description": "目标 Linux 服务器公网/内网 IP 或域名"
+        },
+        "ssh_port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 22,
+          "description": "SSH 端口"
+        },
+        "ssh_user": {
+          "type": "string",
+          "minLength": 1,
+          "default": "root",
+          "description": "SSH 登录用户名（非 root 用户请同时设置 use_sudo=true）"
+        },
+        "ssh_key_path": {
+          "type": "string",
+          "default": "~/.ssh/id_ed25519",
+          "description": "本机 SSH 私钥路径（留空则依赖本机 ssh-agent 或默认私钥）"
+        },
+        "use_sudo": {
+          "type": "boolean",
+          "default": false,
+          "description": "远端执行特权操作时是否前置 sudo"
+        },
+        "install_dir": {
+          "type": "string",
+          "pattern": "^/[^\\s]*$",
+          "default": "/opt/qq-dsh-bot",
+          "description": "服务器安装根目录（避免置于 /root 或 /home 下，以便 systemd ProtectHome=true 生效）"
+        },
+        "room_subdir": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "default": "room",
+          "description": "沙箱房间子目录名，位于 <install_dir>/workspace/<room_subdir>"
+        },
+        "dsh_user": {
+          "type": "string",
+          "pattern": "^[a-z_][a-z0-9_-]*$",
+          "default": "dsh",
+          "description": "运行 DSH 服务的专用低权限系统用户"
+        },
+        "dsh_group": {
+          "type": "string",
+          "pattern": "^[a-z_][a-z0-9_-]*$",
+          "default": "dsh",
+          "description": "运行 DSH 服务的专用系统用户组"
+        },
+        "dsh_user_home": {
+          "type": "string",
+          "pattern": "^/[^\\s]*$",
+          "default": "/var/lib/dsh",
+          "description": "DSH 系统用户的 HOME 目录"
+        },
+        "dsh_profile": {
+          "type": "string",
+          "minLength": 1,
+          "default": "web",
+          "description": "DSH profile 名称"
+        },
+        "dsh_service_name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "default": "dsh",
+          "description": "DSH systemd 服务名（不含 .service 后缀）"
+        },
+        "dsh_bin": {
+          "type": "string",
+          "pattern": "^/[^\\s]*$",
+          "default": "/usr/local/bin/dsh",
+          "description": "服务器 dsh 可执行文件绝对路径"
+        },
+        "dsh_web_port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 3080,
+          "description": "DSH Web 服务本地监听端口（仅绑 127.0.0.1）"
+        },
+        "env_file": {
+          "type": "string",
+          "pattern": "^/[^\\s]*$",
+          "default": "/etc/qq-dsh-bot.env",
+          "description": "线上环境变量文件路径（权限 600）"
+        },
+        "state_dir": {
+          "type": "string",
+          "pattern": "^/[^\\s]*$",
+          "default": "/var/lib/qq-dsh-bot",
+          "description": "运维健康检查/心跳状态文件目录"
+        },
+        "backup_dir": {
+          "type": "string",
+          "pattern": "^/[^\\s]*$",
+          "default": "/var/backups/qq-dsh-bot",
+          "description": "每日备份归档目录"
+        },
+        "backup_log": {
+          "type": "string",
+          "pattern": "^/[^\\s]*$",
+          "default": "/var/log/qq-dsh-bot-backup.log",
+          "description": "备份脚本日志路径"
+        },
+        "backup_keep": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 365,
+          "default": 7,
+          "description": "保留最近 N 份备份归档"
+        },
+        "bin_dir": {
+          "type": "string",
+          "pattern": "^/[^\\s]*$",
+          "default": "/usr/local/bin",
+          "description": "运维脚本与可执行工具安装目录"
+        },
+        "patch_dir": {
+          "type": "string",
+          "pattern": "^/[^\\s]*$",
+          "default": "/usr/local/lib/qq-dsh-patches",
+          "description": "服务器补丁链存放目录"
+        },
+        "napcat_container_name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "default": "napcat",
+          "description": "NapCat Docker 容器名"
+        },
+        "napcat_image": {
+          "type": "string",
+          "minLength": 1,
+          "default": "mlikiowa/napcat-docker:latest",
+          "description": "NapCat Docker 镜像地址（默认 :latest 便于快速体验；生产环境强烈建议锁定不可变 @sha256: 镜像摘要，如 mlikiowa/napcat-docker@sha256:<digest>，以防供应链浮动标签漂移）"
+        },
+        "napcat_http_port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 13000,
+          "description": "宿主机 127.0.0.1 映射至容器内 OneBot HTTP 3000 的端口"
+        },
+        "napcat_ws_port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 3001,
+          "description": "宿主机 127.0.0.1 映射至容器内 OneBot WS 3001 的端口"
+        },
+        "napcat_webui_port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 6099,
+          "description": "宿主机 127.0.0.1 映射至容器内 NapCat WebUI 6099 的端口（仅经 SSH 隧道访问）"
+        },
+        "dsh_qq_bot_version": {
+          "type": "string",
+          "minLength": 1,
+          "default": "0.6.1",
+          "description": "锁定的 dsh-qq-bot 插件版本号（与 22 步补丁链兼容）"
+        },
+        "install_dsh_memory": {
+          "type": "boolean",
+          "default": true,
+          "description": "初始化时是否安装 @jipika/dsh-memory 长期记忆插件"
+        },
+        "install_sharp": {
+          "type": "boolean",
+          "default": true,
+          "description": "初始化时是否安装 sharp（用于原生多模态图片格式规范化）"
+        }
+      }
+    },
+    "qq": {
+      "type": "object",
+      "description": "QQ 账号身份、访问白名单与 OneBot 11 鉴权配置",
+      "additionalProperties": false,
+      "required": [
+        "bot_qq",
+        "owner_qq",
+        "owner_nickname",
+        "allow_private",
+        "allow_groups",
+        "group_require_at",
+        "guest_dsh_tools",
+        "onebot_access_token"
+      ],
+      "properties": {
+        "bot_qq": {
+          "type": "string",
+          "pattern": "^(|[1-9][0-9]{4,14})$",
+          "default": "",
+          "description": "机器人小号 QQ（首次扫码前可留空，扫码后由 napcat-login 自动同步或手动补填）"
+        },
+        "owner_qq": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{4,14}$",
+          "description": "拥有者（主人）QQ 号，纯数字字符串"
+        },
+        "owner_nickname": {
+          "type": "string",
+          "minLength": 1,
+          "default": "Owner",
+          "description": "拥有者显示昵称（用于探针与示例上下文）"
+        },
+        "allow_private": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{4,14}$"
+          },
+          "default": [],
+          "description": "允许私聊的 QQ 号字符串列表（留空时渲染器默认包含 owner_qq）"
+        },
+        "allow_groups": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{4,14}$"
+          },
+          "default": [],
+          "description": "允许交互的 QQ 群号字符串列表（严格字符串，避免 YAML 数字解析）"
+        },
+        "group_require_at": {
+          "type": "boolean",
+          "default": false,
+          "description": "群聊是否强制需要 @ 机器人才触发（false 时配合 [SILENT] 读空气模式）"
+        },
+        "guest_dsh_tools": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否允许群内非拥有者（访客）调用宿主机 DSH 工具（生产强烈建议保持 false）"
+        },
+        "onebot_access_token": {
+          "type": "string",
+          "minLength": 1,
+          "default": "AUTO_GENERATE",
+          "description": "OneBot 11 三端同步强令牌；填 AUTO_GENERATE 时由 render-config.py --init-secrets 自动生成 48 位随机十六进制串"
+        }
+      }
+    },
+    "llm": {
+      "type": "object",
+      "description": "OpenAI 兼容大语言模型网关与多模态视觉参数",
+      "additionalProperties": false,
+      "required": [
+        "provider_id",
+        "base_url",
+        "api_key",
+        "default_model",
+        "temperature",
+        "extra_models",
+        "vision_native",
+        "vision_max_tokens",
+        "vision_api_key",
+        "vision_base_url",
+        "vision_model",
+        "vision_download",
+        "vision_timeout_ms"
+      ],
+      "properties": {
+        "provider_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "default": "openai-compat",
+          "description": "cordis.patch.yml 中的 LLM provider 标识名"
+        },
+        "base_url": {
+          "type": "string",
+          "pattern": "^https?://.+",
+          "description": "OpenAI 兼容接口 Base URL（通常以 /v1 结尾）"
+        },
+        "api_key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "模型服务 API Key（仅存于本机 deploy.config.json 与远端 600 权限 env 文件）"
+        },
+        "default_model": {
+          "type": "string",
+          "minLength": 1,
+          "description": "默认对话模型 ID"
+        },
+        "temperature": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2,
+          "default": 0.75,
+          "description": "采样温度"
+        },
+        "extra_models": {
+          "type": "array",
+          "default": [],
+          "description": "可选额外注册模型列表（字符串模型 ID 或含 id/contextWindow/maxTokens/input 的对象）",
+          "items": {
+            "oneOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "object",
+                "required": [
+                  "id"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "contextWindow": {
+                    "type": "integer",
+                    "minimum": 1024
+                  },
+                  "maxTokens": {
+                    "type": "integer",
+                    "minimum": 256
+                  },
+                  "input": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "vision_native": {
+          "type": "boolean",
+          "default": true,
+          "description": "是否启用 DSH 原生多模态看图透传（不支持时自动降级描述器）"
+        },
+        "vision_max_tokens": {
+          "type": "integer",
+          "minimum": 128,
+          "maximum": 16384,
+          "default": 2048,
+          "description": "视觉描述器降级时的 max_tokens"
+        },
+        "vision_api_key": {
+          "type": "string",
+          "default": "",
+          "description": "独立视觉接口 API Key（留空则复用 llm.api_key）"
+        },
+        "vision_base_url": {
+          "type": "string",
+          "default": "",
+          "description": "独立视觉 chat/completions 接口完整 URL（留空则自动基于 llm.base_url 派生）"
+        },
+        "vision_model": {
+          "type": "string",
+          "default": "",
+          "description": "独立视觉模型 ID（留空则复用 llm.default_model）"
+        },
+        "vision_download": {
+          "type": "boolean",
+          "default": true,
+          "description": "降级视觉描述器时是否由本机下载图片转 data URI 后发送"
+        },
+        "vision_timeout_ms": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 120000,
+          "default": 25000,
+          "description": "视觉下载与描述器请求超时（毫秒）"
+        }
+      }
+    },
+    "network": {
+      "type": "object",
+      "description": "出站网络代理配置（默认直连关闭代理）",
+      "additionalProperties": false,
+      "required": [
+        "proxy_enabled",
+        "http_proxy",
+        "https_proxy",
+        "proxy_service_name"
+      ],
+      "properties": {
+        "proxy_enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否启用出站 HTTP/HTTPS 代理"
+        },
+        "http_proxy": {
+          "type": "string",
+          "default": "",
+          "description": "HTTP 代理地址（如 http://127.0.0.1:7890）"
+        },
+        "https_proxy": {
+          "type": "string",
+          "default": "",
+          "description": "HTTPS 代理地址（如 http://127.0.0.1:7890）"
+        },
+        "proxy_service_name": {
+          "type": "string",
+          "default": "",
+          "description": "可选代理 systemd 服务名（留空则健康检查跳过代理服务探测）"
+        }
+      }
+    },
+    "voice": {
+      "type": "object",
+      "description": "语音合成配置（优先可选 MiMo 音色复刻，留空自动直走 edge-tts）",
+      "additionalProperties": false,
+      "required": [
+        "mimo_api_key",
+        "mimo_tts_url",
+        "mimo_tts_model",
+        "mimo_voice_ref",
+        "edge_tts_voice"
+      ],
+      "properties": {
+        "mimo_api_key": {
+          "type": "string",
+          "default": "",
+          "description": "可选 MiMo TTS API Key（不使用时务必保持空字符串，直接降级 edge-tts）"
+        },
+        "mimo_tts_url": {
+          "type": "string",
+          "default": "",
+          "description": "可选 MiMo TTS 接口地址（留空使用脚本内置默认地址）"
+        },
+        "mimo_tts_model": {
+          "type": "string",
+          "default": "",
+          "description": "可选 MiMo TTS 模型 ID（留空使用脚本内置默认模型）"
+        },
+        "mimo_voice_ref": {
+          "type": "string",
+          "default": "",
+          "description": "可选音色参考音频绝对路径（如 /usr/local/share/mimo-voice/ref.wav）"
+        },
+        "edge_tts_voice": {
+          "type": "string",
+          "minLength": 1,
+          "default": "zh-CN-XiaoyiNeural",
+          "description": "edge-tts 默认语音音色名称"
+        }
+      }
+    },
+    "behavior": {
+      "type": "object",
+      "description": "QQ 消息合并节流、群前过滤、会话轮转、表情偷图与工具裁剪策略",
+      "additionalProperties": false,
+      "required": [
+        "merge_ms",
+        "merge_private_ms",
+        "merge_group_ms",
+        "merge_group_direct_ms",
+        "merge_group_max_ms",
+        "prefilter",
+        "session_max_events",
+        "session_max_bytes",
+        "rollover_max_bytes",
+        "rollover_max_turns",
+        "state_inject",
+        "state_mood_max_bytes",
+        "state_groups_ttl_ms",
+        "drop_tools",
+        "strip_free_search_prompt",
+        "poke_group",
+        "poke_cooldown_ms",
+        "poke_max_per_window",
+        "steal_private",
+        "steal_max",
+        "enable_schedule_tool"
+      ],
+      "properties": {
+        "merge_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 10000
+        },
+        "merge_private_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 10000
+        },
+        "merge_group_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 30000
+        },
+        "merge_group_direct_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 5000
+        },
+        "merge_group_max_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 120000
+        },
+        "prefilter": {
+          "type": "string",
+          "enum": [
+            "off",
+            "shadow",
+            "on"
+          ],
+          "default": "shadow",
+          "description": "群聊前置过滤器模式：off 关闭 / shadow 仅记录不拦 / on 真实拦截"
+        },
+        "session_max_events": {
+          "type": "integer",
+          "minimum": 50,
+          "default": 800
+        },
+        "session_max_bytes": {
+          "type": "integer",
+          "minimum": 16384,
+          "default": 163840
+        },
+        "rollover_max_bytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "default": 12288
+        },
+        "rollover_max_turns": {
+          "type": "integer",
+          "minimum": 2,
+          "default": 16
+        },
+        "state_inject": {
+          "type": "boolean",
+          "default": true
+        },
+        "state_mood_max_bytes": {
+          "type": "integer",
+          "minimum": 128,
+          "default": 1500
+        },
+        "state_groups_ttl_ms": {
+          "type": "integer",
+          "minimum": 1000,
+          "default": 300000
+        },
+        "drop_tools": {
+          "type": "string",
+          "default": "domain_search,advanced_search,free_search_test,platform_search,multi_search,video_search,research,cache_search",
+          "description": "QQ 会话中剔除的冗余工具名列表（逗号分隔）"
+        },
+        "strip_free_search_prompt": {
+          "type": "boolean",
+          "default": true
+        },
+        "poke_group": {
+          "type": "boolean",
+          "default": false
+        },
+        "poke_cooldown_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 30000
+        },
+        "poke_max_per_window": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 3
+        },
+        "steal_private": {
+          "type": "boolean",
+          "default": false
+        },
+        "steal_max": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 80
+        },
+        "enable_schedule_tool": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否在 cordis.patch.yml 启用 @deepseek-ai/dsh-tool-schedule 定时提醒工具"
+        }
+      }
+    },
+    "proactive": {
+      "type": "object",
+      "description": "主动关心心跳策略（默认关闭）",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "start_hour",
+        "end_hour",
+        "max_per_day",
+        "min_idle_hours",
+        "min_gap_hours",
+        "ttl_ms"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "start_hour": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 23,
+          "default": 9
+        },
+        "end_hour": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 23,
+          "default": 23
+        },
+        "max_per_day": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20,
+          "default": 2
+        },
+        "min_idle_hours": {
+          "type": "number",
+          "minimum": 0,
+          "default": 5
+        },
+        "min_gap_hours": {
+          "type": "number",
+          "minimum": 0,
+          "default": 3
+        },
+        "ttl_ms": {
+          "type": "integer",
+          "minimum": 60000,
+          "default": 43200000
+        }
+      }
+    },
+    "ops": {
+      "type": "object",
+      "description": "健康检查探活与告警通道配置",
+      "additionalProperties": false,
+      "required": [
+        "alert_model_direct",
+        "probe_timeout",
+        "probe_retries",
+        "alert_webhook_url"
+      ],
+      "properties": {
+        "alert_model_direct": {
+          "type": "boolean",
+          "default": false,
+          "description": "直连模式下模型探活抖动时是否推送 QQ 告警（默认 false 仅记日志）"
+        },
+        "probe_timeout": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120,
+          "default": 20
+        },
+        "probe_retries": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 2
+        },
+        "alert_webhook_url": {
+          "type": "string",
+          "default": "",
+          "description": "NapCat 掉线无法发 QQ 告警时的兜底 Webhook URL（如飞书/钉钉/Bark）"
+        }
+      }
+    },
+    "persona": {
+      "type": "object",
+      "description": "机器人运行时人格与协议参数配置",
+      "additionalProperties": false,
+      "required": [
+        "preset",
+        "custom_file",
+        "bot_name",
+        "bot_nickname",
+        "aliases",
+        "owner_title",
+        "favorite_number",
+        "other_bot_names"
+      ],
+      "properties": {
+        "preset": {
+          "type": "string",
+          "enum": [
+            "companion",
+            "assistant",
+            "custom"
+          ],
+          "default": "companion",
+          "description": "内置人格预设：companion（默认日常陪伴型）/ assistant（简洁实用助手型）/ custom（配合 custom_file）"
+        },
+        "custom_file": {
+          "type": "string",
+          "default": "",
+          "description": "自定义人格卡路径（相对仓库根或绝对路径）；非空时覆盖预设，渲染器将自动校验并补齐运行时协议附录"
+        },
+        "bot_name": {
+          "type": "string",
+          "minLength": 1,
+          "default": "小鲸鱼",
+          "description": "机器人称呼（主名）"
+        },
+        "bot_nickname": {
+          "type": "string",
+          "minLength": 1,
+          "default": "小鲸鱼",
+          "description": "机器人在 QQ 中的昵称"
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "default": [
+            "小鲸鱼"
+          ],
+          "description": "机器人的别名与群聊触发关键词列表（自动同步至 QQBOT_PREFILTER_KEYWORDS）"
+        },
+        "owner_title": {
+          "type": "string",
+          "minLength": 1,
+          "default": "主人",
+          "description": "机器人私聊对拥有者的称呼（自动同步至 QQBOT_OWNER_TITLE 与主动上下文）"
+        },
+        "favorite_number": {
+          "type": "string",
+          "default": "27",
+          "description": "人格记忆自检锚点数字（companion/assistant 预设建议填写，custom 自定义人格可留空以跳过该探针）"
+        },
+        "other_bot_names": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "default": [],
+          "description": "可选同群其他机器人名称列表（防止机器人之间无限互聊刷屏）"
+        }
+      }
+    }
+  }
+}

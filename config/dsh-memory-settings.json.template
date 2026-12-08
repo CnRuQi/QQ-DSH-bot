@@ -1,0 +1,14 @@
+{
+  "globalEnabled": true,
+  "projectEnabled": {},
+  "maxChars": 20000,
+  "injectMode": "full",
+  "indexBudget": 12000,
+  "writeGuard": "rules",
+  "writeHookCommand": "",
+  "hookTimeoutMs": 10000,
+  "readReminder": true,
+  "discipline": false,
+  "injectHookCommand": "",
+  "audit": true
+}

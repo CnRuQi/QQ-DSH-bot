@@ -1,0 +1,12 @@
+[Unit]
+Description=QQ-DSH-bot daily backup (workspace, config, stickers, voice, patches, ops scripts)
+Documentation=file:{{BIN_DIR}}/qqbot-backup
+
+[Service]
+Type=oneshot
+Environment=DSH_ENV_FILE={{ENV_FILE}}
+EnvironmentFile=-{{ENV_FILE}}
+Environment=PATH={{EXTRA_PATH}}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart={{BIN_DIR}}/qqbot-backup
+Nice=10
+IOSchedulingClass=idle

@@ -1,0 +1,31 @@
+[Unit]
+Description=DeepSeek Harness ({{DSH_SERVICE_NAME}}) {{DSH_PROFILE}} profile for QQ-DSH-bot
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User={{DSH_USER}}
+Group={{DSH_GROUP}}
+WorkingDirectory={{INSTALL_DIR}}/workspace
+Environment=DSH_ENV_FILE={{ENV_FILE}}
+EnvironmentFile=-{{ENV_FILE}}
+Environment=HOME={{DSH_USER_HOME}}
+Environment=DSH_HOME={{DSH_HOME}}
+Environment=DSH_WEB_PORT={{DSH_WEB_PORT}}
+Environment=PATH={{EXTRA_PATH}}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStartPre={{BIN_DIR}}/dsh-apply-patches
+ExecStart={{DSH_BIN}} --profile {{DSH_PROFILE}} --no-open
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+SyslogIdentifier={{DSH_SERVICE_NAME}}
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome={{PROTECT_HOME}}
+
+[Install]
+WantedBy=multi-user.target
